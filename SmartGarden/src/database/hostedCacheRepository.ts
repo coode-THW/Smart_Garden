@@ -19,7 +19,7 @@
  *   const plans = await cache.findAllPlans(); // 拉取失败时兜底
  */
 
-import {getDatabase, SqlResult} from './db';
+import {ensureHostedSchema, getDatabase, SqliteDatabaseAdapter, SqlResult} from './db';
 import logger from '../services/LoggerService';
 
 import type {Evidence, HostedPlan, HostedTask} from '../api/types';
@@ -57,6 +57,11 @@ const TASK_COLUMNS = [
   'createdAt',
   'updatedAt',
 ] as const;
+
+const PLAN_INSERT_SQL = `INSERT OR REPLACE INTO hosted_plan (${PLAN_COLUMNS.join(', ')})
+       VALUES (${PLAN_COLUMNS.map(() => '?').join(', ')})`;
+const TASK_INSERT_SQL = `INSERT OR REPLACE INTO hosted_task (${TASK_COLUMNS.join(', ')})
+       VALUES (${TASK_COLUMNS.map(() => '?').join(', ')})`;
 
 // ━━━━━ 行 <-> 对象映射 ━━━━━
 
@@ -151,6 +156,37 @@ function rowsOf(resultSets: SqlResult[]): any[] {
   return resultSet ? resultSet.rows.raw() : [];
 }
 
+// ━━━━━ schema 兜底 ━━━━━
+
+function isMissingTable(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.toLowerCase().includes('no such table');
+}
+
+/**
+ * 执行缓存读写；遇到「表不存在」先补建 schema 再重试一次。
+ *
+ * 触发场景（都不是服务端问题）：
+ *   1. Fast Refresh 复用了旧的 `db` 单例，建表只在首次 open 时跑过一次；
+ *   2. 用户从 v1 升级到 v2，旧连接先于新 DDL 建立。
+ * 命中后补建再重试，避免整块缓存能力因为一次时序问题永久失效。
+ */
+async function withHostedSchema<T>(
+  run: (database: SqliteDatabaseAdapter) => Promise<T>,
+): Promise<T> {
+  const database = await getDatabase();
+  try {
+    return await run(database);
+  } catch (error) {
+    if (!isMissingTable(error)) {
+      throw error;
+    }
+    logger.warn('HostedCache', '缓存表缺失，补建 schema 后重试一次');
+    await ensureHostedSchema();
+    return run(database);
+  }
+}
+
 // ━━━━━ HostedCacheRepository ━━━━━
 
 export class HostedCacheRepository {
@@ -158,37 +194,31 @@ export class HostedCacheRepository {
 
   /** 单条写入（草案创建 / 启用 / 暂停后即时落盘，避免下次冷启动丢状态） */
   async savePlan(plan: HostedPlan): Promise<void> {
-    const db = await getDatabase();
-    await db.executeSql(
-      `INSERT OR REPLACE INTO hosted_plan (${PLAN_COLUMNS.join(', ')})
-       VALUES (${PLAN_COLUMNS.map(() => '?').join(', ')})`,
-      planToParams(plan),
-    );
+    await withHostedSchema(async db => {
+      await db.executeSql(PLAN_INSERT_SQL, planToParams(plan));
+    });
   }
 
   /** 整表替换：列表拉取成功后调用 */
   async savePlans(plans: HostedPlan[]): Promise<void> {
-    const db = await getDatabase();
-    await db.executeSql('DELETE FROM hosted_plan');
-    for (const plan of plans) {
-      await db.executeSql(
-        `INSERT OR REPLACE INTO hosted_plan (${PLAN_COLUMNS.join(', ')})
-         VALUES (${PLAN_COLUMNS.map(() => '?').join(', ')})`,
-        planToParams(plan),
-      );
-    }
+    await withHostedSchema(async db => {
+      await db.executeSql('DELETE FROM hosted_plan');
+      for (const plan of plans) {
+        await db.executeSql(PLAN_INSERT_SQL, planToParams(plan));
+      }
+    });
   }
 
   async findAllPlans(): Promise<HostedPlan[]> {
-    const db = await getDatabase();
-    const rows = rowsOf(await db.executeSql('SELECT * FROM hosted_plan'));
+    const rows = await withHostedSchema(db =>
+      db.executeSql('SELECT * FROM hosted_plan').then(rowsOf),
+    );
     return rows.map(rowToPlan);
   }
 
   async findPlanByPlantId(plantId: string): Promise<HostedPlan | null> {
-    const db = await getDatabase();
-    const rows = rowsOf(
-      await db.executeSql('SELECT * FROM hosted_plan WHERE plantId = ?', [plantId]),
+    const rows = await withHostedSchema(db =>
+      db.executeSql('SELECT * FROM hosted_plan WHERE plantId = ?', [plantId]).then(rowsOf),
     );
     return rows.length > 0 ? rowToPlan(rows[0]) : null;
   }
@@ -197,15 +227,12 @@ export class HostedCacheRepository {
 
   /** 整表替换：任务列表拉取成功后调用 */
   async saveTasks(tasks: HostedTask[]): Promise<void> {
-    const db = await getDatabase();
-    await db.executeSql('DELETE FROM hosted_task');
-    for (const task of tasks) {
-      await db.executeSql(
-        `INSERT OR REPLACE INTO hosted_task (${TASK_COLUMNS.join(', ')})
-         VALUES (${TASK_COLUMNS.map(() => '?').join(', ')})`,
-        taskToParams(task),
-      );
-    }
+    await withHostedSchema(async db => {
+      await db.executeSql('DELETE FROM hosted_task');
+      for (const task of tasks) {
+        await db.executeSql(TASK_INSERT_SQL, taskToParams(task));
+      }
+    });
   }
 
   /**
@@ -213,17 +240,17 @@ export class HostedCacheRepository {
    * 排序放在 JS 里做：缓存量级只有几十条，省掉 SQL 的 ORDER BY 方言差异。
    */
   async findAllTasks(): Promise<HostedTask[]> {
-    const db = await getDatabase();
-    const rows = rowsOf(await db.executeSql('SELECT * FROM hosted_task'));
+    const rows = await withHostedSchema(db =>
+      db.executeSql('SELECT * FROM hosted_task').then(rowsOf),
+    );
     return rows
       .map(rowToTask)
       .sort((a, b) => Date.parse(b.scheduledAt) - Date.parse(a.scheduledAt));
   }
 
   async findTasksByPlanId(planId: string): Promise<HostedTask[]> {
-    const db = await getDatabase();
-    const rows = rowsOf(
-      await db.executeSql('SELECT * FROM hosted_task WHERE planId = ?', [planId]),
+    const rows = await withHostedSchema(db =>
+      db.executeSql('SELECT * FROM hosted_task WHERE planId = ?', [planId]).then(rowsOf),
     );
     return rows
       .map(rowToTask)
@@ -232,9 +259,10 @@ export class HostedCacheRepository {
 
   /** 清空缓存（退出托管 / 切换用户 / 调试用） */
   async clear(): Promise<void> {
-    const db = await getDatabase();
-    await db.executeSql('DELETE FROM hosted_task');
-    await db.executeSql('DELETE FROM hosted_plan');
+    await withHostedSchema(async db => {
+      await db.executeSql('DELETE FROM hosted_task');
+      await db.executeSql('DELETE FROM hosted_plan');
+    });
   }
 }
 

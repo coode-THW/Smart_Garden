@@ -18,13 +18,31 @@ jest.mock('../db', () => {
 
   const empty = () => [{rowsAffected: 0, rows: {length: 0, raw: () => [], item: () => null}}];
 
+  // 模拟「表还没建」：命中时抛 quick-sqlite 的真实报错文案，
+  // 供 ensureHostedSchema 的兜底重试路径使用。
+  const missing = new Set<string>();
+  const assertExists = (table: string) => {
+    if (missing.has(table)) {
+      throw new Error(`[react-native-quick-sqlite] SQL execution error: no such table: ${table}`);
+    }
+  };
+
   const adapter = {
     executeSql: async (sql: string, params: unknown[] = []) => {
       const statement = sql.replace(/\s+/g, ' ').trim();
 
+      if (/^CREATE\s/i.test(statement)) {
+        const created = /CREATE TABLE IF NOT EXISTS (\w+)/i.exec(statement);
+        if (created) {
+          missing.delete(created[1]);
+        }
+        return [{rowsAffected: 0, rows: {length: 0, raw: () => [], item: () => null}}];
+      }
+
       const deleteMatch = /^DELETE FROM (\w+)$/i.exec(statement);
       if (deleteMatch) {
         const table = deleteMatch[1];
+        assertExists(table);
         const affected = tables[table].length;
         tables[table] = [];
         return [{rowsAffected: affected, rows: {length: 0, raw: () => [], item: () => null}}];
@@ -35,6 +53,7 @@ jest.mock('../db', () => {
       );
       if (insertMatch) {
         const [, table, columnList] = insertMatch;
+        assertExists(table);
         const columns = columnList.split(',').map(column => column.trim());
         const row: Record<string, unknown> = {};
         columns.forEach((column, index) => {
@@ -54,6 +73,7 @@ jest.mock('../db', () => {
       const selectMatch = /^SELECT \* FROM (\w+)(?: WHERE (\w+) = \?)?$/i.exec(statement);
       if (selectMatch) {
         const [, table, column] = selectMatch;
+        assertExists(table);
         const rows = column
           ? tables[table].filter(item => item[column] === params[0])
           : [...tables[table]];
@@ -76,16 +96,23 @@ jest.mock('../db', () => {
 
   return {
     getDatabase: async () => adapter,
+    ensureHostedSchema: async () => {
+      missing.delete('hosted_plan');
+      missing.delete('hosted_task');
+    },
     __tables: tables,
+    __dropTable: (table: string) => missing.add(table),
     __reset: () => {
       tables.hosted_plan = [];
       tables.hosted_task = [];
+      missing.clear();
     },
   };
 });
 
 const dbMock = jest.requireMock('../db') as {
   __tables: Record<string, any[]>;
+  __dropTable: (table: string) => void;
   __reset: () => void;
 };
 
@@ -275,6 +302,25 @@ describe('HostedCacheRepository', () => {
 
       await expect(repo.findAllPlans()).resolves.toEqual([]);
       await expect(repo.findAllTasks()).resolves.toEqual([]);
+    });
+  });
+
+  describe('schema 兜底（Fast Refresh 复用旧连接 / v1 升级 v2）', () => {
+    it('写入时表缺失，补建后重试一次，数据不丢', async () => {
+      dbMock.__dropTable('hosted_task');
+
+      await expect(
+        repo.saveTasks([buildTask({taskId: 'task_recovered'})]),
+      ).resolves.toBeUndefined();
+
+      const restored = await repo.findAllTasks();
+      expect(restored.map(task => task.taskId)).toEqual(['task_recovered']);
+    });
+
+    it('读取时表缺失，补建后返回空列表而不是抛错', async () => {
+      dbMock.__dropTable('hosted_plan');
+
+      await expect(repo.findAllPlans()).resolves.toEqual([]);
     });
   });
 });

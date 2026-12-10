@@ -229,7 +229,67 @@ const DDL_REMINDER_INDEXES = [
      ON reminder(enabled, nextRemindTime)`,
 ];
 
+// ━━━━━ 托管缓存表（v2，可被单独补建） ━━━━━
+
+/**
+ * 两张托管缓存表的全部建表语句。
+ *
+ * 单独抽出来是因为它必须能被**重复执行**：Fast Refresh 会复用 `db` 单例，
+ * 而建表只在首次 `open` 时跑过一次——此时若代码已经加了新表，
+ * 旧连接上仍然没有它们（表现为 `no such table: hosted_task`）。
+ * `ensureHostedSchema()` 就是给这种场景补建用的。
+ */
+const HOSTED_TABLE_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS hosted_plan (
+    planId TEXT NOT NULL PRIMARY KEY,
+    familyId TEXT NOT NULL,
+    plantId TEXT NOT NULL,
+    planVersion INTEGER NOT NULL,
+    timezone TEXT NOT NULL,
+    startAt TEXT NOT NULL,
+    endAt TEXT NOT NULL,
+    nextCheckAt TEXT NOT NULL,
+    checkIntervalMinutes INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    source TEXT NOT NULL,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_hosted_plan_plantId ON hosted_plan(plantId)`,
+  `CREATE TABLE IF NOT EXISTS hosted_task (
+    taskId TEXT NOT NULL PRIMARY KEY,
+    planId TEXT NOT NULL,
+    plantId TEXT NOT NULL,
+    checkId TEXT NOT NULL,
+    status TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    evidenceJson TEXT NOT NULL,
+    scheduledAt TEXT NOT NULL,
+    checkedAt TEXT NULL,
+    source TEXT NOT NULL,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_hosted_task_planId ON hosted_task(planId)`,
+  `CREATE INDEX IF NOT EXISTS idx_hosted_task_plantId ON hosted_task(plantId)`,
+] as const;
+
 // ━━━━━ 公开 API ━━━━━
+
+/**
+ * 补建托管缓存表（幂等）。
+ *
+ * 只跑两张托管表的 CREATE IF NOT EXISTS，不动 Phase 1 的三张表。
+ * 缓存读写遇到 `no such table` 时调用它再重试一次。
+ */
+export async function ensureHostedSchema(): Promise<void> {
+  const database = await getDatabase();
+  for (const sql of HOSTED_TABLE_STATEMENTS) {
+    await database.executeSql(sql);
+  }
+  logger.info('DB', '托管缓存表已确保存在 (hosted_plan / hosted_task)');
+}
 
 /**
  * 获取数据库实例（单例模式）。
@@ -283,39 +343,7 @@ export async function getDatabase(): Promise<SqliteDatabaseAdapter> {
       `CREATE INDEX IF NOT EXISTS idx_feedback_hash ON feedback(imageHash)`,
       DDL_REMINDER_TABLE,
       ...DDL_REMINDER_INDEXES,
-      `CREATE TABLE IF NOT EXISTS hosted_plan (
-        planId TEXT NOT NULL PRIMARY KEY,
-        familyId TEXT NOT NULL,
-        plantId TEXT NOT NULL,
-        planVersion INTEGER NOT NULL,
-        timezone TEXT NOT NULL,
-        startAt TEXT NOT NULL,
-        endAt TEXT NOT NULL,
-        nextCheckAt TEXT NOT NULL,
-        checkIntervalMinutes INTEGER NOT NULL,
-        status TEXT NOT NULL,
-        source TEXT NOT NULL,
-        createdAt TEXT NOT NULL,
-        updatedAt TEXT NOT NULL
-      )`,
-      `CREATE INDEX IF NOT EXISTS idx_hosted_plan_plantId ON hosted_plan(plantId)`,
-      `CREATE TABLE IF NOT EXISTS hosted_task (
-        taskId TEXT NOT NULL PRIMARY KEY,
-        planId TEXT NOT NULL,
-        plantId TEXT NOT NULL,
-        checkId TEXT NOT NULL,
-        status TEXT NOT NULL,
-        branch TEXT NOT NULL,
-        reason TEXT NOT NULL,
-        evidenceJson TEXT NOT NULL,
-        scheduledAt TEXT NOT NULL,
-        checkedAt TEXT NULL,
-        source TEXT NOT NULL,
-        createdAt TEXT NOT NULL,
-        updatedAt TEXT NOT NULL
-      )`,
-      `CREATE INDEX IF NOT EXISTS idx_hosted_task_planId ON hosted_task(planId)`,
-      `CREATE INDEX IF NOT EXISTS idx_hosted_task_plantId ON hosted_task(plantId)`,
+      ...HOSTED_TABLE_STATEMENTS,
     ];
     for (const sql of cmds) {
       await db.executeSql(sql);

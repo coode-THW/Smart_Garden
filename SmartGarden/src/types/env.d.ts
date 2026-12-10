@@ -13,4 +13,9 @@ declare module '@env' {
   export const MODEL_VERSION_URL: string | undefined;
   /** 知识库 version.json 地址；未配置时跳过知识库在线更新检查 */
   export const KNOWLEDGE_VERSION_URL: string | undefined;
+
+  /** 常驻托管服务地址，如 http://192.168.1.20:8000；留空则走进程内 mock */
+  export const HOSTED_API_BASE_URL: string | undefined;
+  /** 'true' 时强制走 mock（即使配了地址），用于演示与离线自测 */
+  export const HOSTED_API_USE_MOCK: string | undefined;
 }

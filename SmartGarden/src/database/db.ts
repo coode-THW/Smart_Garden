@@ -5,6 +5,7 @@
  *   - 数据库连接管理（单例模式）
  *   - Phase 1 三张核心表的 DDL（user / garden / feedback）
  *   - Phase 2 提醒表（reminder）DDL
+ *   - 第 1 单元托管缓存两张表（hosted_plan / hosted_task，v2 新增）
  *
  * 使用方式：
  *   const db = await getDatabase();         // 获取连接（首次自动建表）
@@ -20,7 +21,8 @@ import {open, type QuickSQLiteConnection} from 'react-native-quick-sqlite';
 // ━━━━━ 常量 ━━━━━
 
 const DB_NAME = 'smart_garden.db';
-const DB_VERSION = 1;
+// v2：新增托管计划/检查结果缓存表（hosted_plan / hosted_task）
+const DB_VERSION = 2;
 
 // ━━━━━ 类型定义 ━━━━━
 
@@ -144,6 +146,54 @@ CREATE TABLE IF NOT EXISTS feedback (
 
 CREATE INDEX IF NOT EXISTS idx_feedback_hash
     ON feedback(imageHash);
+
+-- -----------------------------------------------------------
+-- 4. 托管计划缓存（v2 新增，第 1 单元）
+--    服务端是唯一事实来源；这里只做「离线也能看到上次同步内容」的兜底缓存。
+-- -----------------------------------------------------------
+CREATE TABLE IF NOT EXISTS hosted_plan (
+    planId               TEXT    NOT NULL PRIMARY KEY,
+    familyId             TEXT    NOT NULL,
+    plantId              TEXT    NOT NULL,
+    planVersion          INTEGER NOT NULL,
+    timezone             TEXT    NOT NULL,
+    startAt              TEXT    NOT NULL,
+    endAt                TEXT    NOT NULL,
+    nextCheckAt          TEXT    NOT NULL,
+    checkIntervalMinutes INTEGER NOT NULL,
+    status               TEXT    NOT NULL,
+    source               TEXT    NOT NULL,
+    createdAt            TEXT    NOT NULL,
+    updatedAt            TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_hosted_plan_plantId
+    ON hosted_plan(plantId);
+
+-- -----------------------------------------------------------
+-- 5. 检查结果缓存（v2 新增，第 1 单元）
+--    evidence 存 JSON 文本：单条最多几条依据，拆第三张表收益很低。
+-- -----------------------------------------------------------
+CREATE TABLE IF NOT EXISTS hosted_task (
+    taskId       TEXT    NOT NULL PRIMARY KEY,
+    planId       TEXT    NOT NULL,
+    plantId      TEXT    NOT NULL,
+    checkId      TEXT    NOT NULL,
+    status       TEXT    NOT NULL,
+    branch       TEXT    NOT NULL,
+    reason       TEXT    NOT NULL,
+    evidenceJson TEXT    NOT NULL,
+    scheduledAt  TEXT    NOT NULL,
+    checkedAt    TEXT    NULL,
+    source       TEXT    NOT NULL,
+    createdAt    TEXT    NOT NULL,
+    updatedAt    TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_hosted_task_planId
+    ON hosted_task(planId);
+CREATE INDEX IF NOT EXISTS idx_hosted_task_plantId
+    ON hosted_task(plantId);
 `;
 
 // Phase 2 提醒表 DDL（Day41-42）
@@ -233,6 +283,39 @@ export async function getDatabase(): Promise<SqliteDatabaseAdapter> {
       `CREATE INDEX IF NOT EXISTS idx_feedback_hash ON feedback(imageHash)`,
       DDL_REMINDER_TABLE,
       ...DDL_REMINDER_INDEXES,
+      `CREATE TABLE IF NOT EXISTS hosted_plan (
+        planId TEXT NOT NULL PRIMARY KEY,
+        familyId TEXT NOT NULL,
+        plantId TEXT NOT NULL,
+        planVersion INTEGER NOT NULL,
+        timezone TEXT NOT NULL,
+        startAt TEXT NOT NULL,
+        endAt TEXT NOT NULL,
+        nextCheckAt TEXT NOT NULL,
+        checkIntervalMinutes INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        source TEXT NOT NULL,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_hosted_plan_plantId ON hosted_plan(plantId)`,
+      `CREATE TABLE IF NOT EXISTS hosted_task (
+        taskId TEXT NOT NULL PRIMARY KEY,
+        planId TEXT NOT NULL,
+        plantId TEXT NOT NULL,
+        checkId TEXT NOT NULL,
+        status TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        evidenceJson TEXT NOT NULL,
+        scheduledAt TEXT NOT NULL,
+        checkedAt TEXT NULL,
+        source TEXT NOT NULL,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_hosted_task_planId ON hosted_task(planId)`,
+      `CREATE INDEX IF NOT EXISTS idx_hosted_task_plantId ON hosted_task(plantId)`,
     ];
     for (const sql of cmds) {
       await db.executeSql(sql);
@@ -270,6 +353,8 @@ export async function resetDatabase(): Promise<void> {
   try {
     await db.executeSql(
       'DROP TABLE IF EXISTS reminder;\n' +
+      'DROP TABLE IF EXISTS hosted_task;\n' +
+      'DROP TABLE IF EXISTS hosted_plan;\n' +
       'DROP TABLE IF EXISTS feedback;\n' +
       'DROP TABLE IF EXISTS garden;\n' +
       'DROP TABLE IF EXISTS user;',

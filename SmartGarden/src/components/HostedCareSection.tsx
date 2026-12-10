@@ -78,6 +78,7 @@ function HostedCareSection(): React.JSX.Element {
   const loadingPlans = useHostedStore(state => state.loadingPlans);
   const lastSyncedAt = useHostedStore(state => state.lastSyncedAt);
   const lastError = useHostedStore(state => state.lastError);
+  const isStale = useHostedStore(state => state.isStale);
   const loadOverview = useHostedStore(state => state.loadOverview);
 
   const [entries, setEntries] = useState<GardenEntry[]>([]);
@@ -234,14 +235,18 @@ function HostedCareSection(): React.JSX.Element {
 
       <View style={styles.syncRow}>
         <Icon
-          source={lastError ? 'cloud-off-outline' : 'cloud-check-outline'}
+          source={
+            isStale ? 'cloud-off-outline' : lastError ? 'alert-circle-outline' : 'cloud-check-outline'
+          }
           size={13}
-          color={lastError ? COLORS.error : secondaryColor}
+          color={isStale || lastError ? COLORS.error : secondaryColor}
         />
         <Text
-          style={[styles.syncText, {color: lastError ? COLORS.error : secondaryColor}]}
+          style={[styles.syncText, {color: isStale || lastError ? COLORS.error : secondaryColor}]}
           numberOfLines={2}>
-          {lastError
+          {isStale
+            ? '离线缓存 · 未连接到托管服务，以下为上次同步内容'
+            : lastError
             ? lastError.message
             : lastSyncedAt
             ? `上次同步 ${formatLocal(lastSyncedAt)}`

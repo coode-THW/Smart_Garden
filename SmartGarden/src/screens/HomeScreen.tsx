@@ -24,6 +24,7 @@ import DesignCard from '../components/DesignCard';
 import FlowerAvatar from '../components/FlowerAvatar';
 import StatusBadge from '../components/StatusBadge';
 import WeatherCard from '../components/WeatherCard';
+import HostedCareSection from '../components/HostedCareSection';
 import ActionButton from '../components/ActionButton';
 import ButtonGroup from '../components/ButtonGroup';
 import SectionHeader from '../components/SectionHeader';
@@ -81,6 +82,11 @@ function HomeScreen(): React.JSX.Element {
       {/* ━━ 天气卡片 ━━ */}
       <View style={styles.sectionGap}>
         <WeatherCard />
+      </View>
+
+      {/* ━━ 持续关注（托管）━━ */}
+      <View style={styles.sectionGap}>
+        <HostedCareSection />
       </View>
 
       {/* ━━ 快捷功能区 ━━ */}

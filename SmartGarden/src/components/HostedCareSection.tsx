@@ -5,8 +5,16 @@
  * 不解锁任何写操作（确认/执行在第 2 单元）。
  */
 
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {StyleSheet, Text, TouchableOpacity, View, useColorScheme} from 'react-native';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+  AppState,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+  useColorScheme,
+  type AppStateStatus,
+} from 'react-native';
 import {Icon} from 'react-native-paper';
 import {useNavigation} from '@react-navigation/native';
 import type {CompositeNavigationProp} from '@react-navigation/native';
@@ -68,9 +76,16 @@ function HostedCareSection(): React.JSX.Element {
   const plans = useHostedStore(state => state.plans);
   const tasks = useHostedStore(state => state.tasks);
   const loadingPlans = useHostedStore(state => state.loadingPlans);
+  const lastSyncedAt = useHostedStore(state => state.lastSyncedAt);
+  const lastError = useHostedStore(state => state.lastError);
   const loadOverview = useHostedStore(state => state.loadOverview);
 
   const [entries, setEntries] = useState<GardenEntry[]>([]);
+  const lastSyncedRef = useRef<string | null>(lastSyncedAt);
+
+  useEffect(() => {
+    lastSyncedRef.current = lastSyncedAt;
+  }, [lastSyncedAt]);
 
   useEffect(() => {
     loadOverview();
@@ -78,6 +93,22 @@ function HostedCareSection(): React.JSX.Element {
       .getMyGarden()
       .then(setEntries)
       .catch(() => setEntries([]));
+  }, [loadOverview]);
+
+  // 前台恢复：距上次同步超过 60 秒才重新拉，避免频繁切 tab 反复请求
+  useEffect(() => {
+    const onChange = (next: AppStateStatus) => {
+      if (next !== 'active') {
+        return;
+      }
+      const last = lastSyncedRef.current;
+      const stale = !last || Date.now() - Date.parse(last) > 60 * 1000;
+      if (stale) {
+        loadOverview();
+      }
+    };
+    const subscription = AppState.addEventListener('change', onChange);
+    return () => subscription.remove();
   }, [loadOverview]);
 
   const nameByPlantId = useMemo(() => {
@@ -200,6 +231,23 @@ function HostedCareSection(): React.JSX.Element {
           );
         })
       )}
+
+      <View style={styles.syncRow}>
+        <Icon
+          source={lastError ? 'cloud-off-outline' : 'cloud-check-outline'}
+          size={13}
+          color={lastError ? COLORS.error : secondaryColor}
+        />
+        <Text
+          style={[styles.syncText, {color: lastError ? COLORS.error : secondaryColor}]}
+          numberOfLines={2}>
+          {lastError
+            ? lastError.message
+            : lastSyncedAt
+            ? `上次同步 ${formatLocal(lastSyncedAt)}`
+            : '尚未同步'}
+        </Text>
+      </View>
     </View>
   );
 }
@@ -234,6 +282,8 @@ const styles = StyleSheet.create({
   },
   footItem: {flexDirection: 'row', alignItems: 'center', gap: 4},
   footText: {fontSize: 12},
+  syncRow: {flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: SPACING.xs},
+  syncText: {fontSize: 11, flexShrink: 1},
 });
 
 export default HostedCareSection;

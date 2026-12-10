@@ -21,7 +21,9 @@ import {Icon} from 'react-native-paper';
 import {useFocusEffect, useNavigation} from '@react-navigation/native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import type {BottomTabNavigationProp} from '@react-navigation/bottom-tabs';
-import type {MainTabParamList} from '../navigation/types';
+import type {CompositeNavigationProp} from '@react-navigation/native';
+import type {NativeStackNavigationProp} from '@react-navigation/native-stack';
+import type {MainTabParamList, RootStackParamList} from '../navigation/types';
 import DesignCard from '../components/DesignCard';
 import FlowerAvatar from '../components/FlowerAvatar';
 import StatusBadge from '../components/StatusBadge';
@@ -31,7 +33,10 @@ import WeatherAdvisedCare from '../components/WeatherAdvisedCare';
 import {GardenService, type GardenEntry} from '../services/GardenService';
 import {COLORS, RADIUS, SPACING, SHADOWS, TYPOGRAPHY} from '../constants';
 
-type Nav = BottomTabNavigationProp<MainTabParamList>;
+type Nav = CompositeNavigationProp<
+  BottomTabNavigationProp<MainTabParamList>,
+  NativeStackNavigationProp<RootStackParamList>
+>;
 
 function GardenScreen(): React.JSX.Element {
   const isDark = useColorScheme() === 'dark';
@@ -213,6 +218,13 @@ function GardenScreen(): React.JSX.Element {
               setSelectedEntry(null);
               handleDelete(selectedEntry);
             }}
+            onHosted={() => {
+              const gardenId = selectedEntry.garden.gardenId;
+              setSelectedEntry(null);
+              if (typeof gardenId === 'number') {
+                navigation.navigate('HostedPlanEdit', {gardenId});
+              }
+            }}
           />
         ) : null}
       </Modal>
@@ -235,6 +247,7 @@ function GardenDetail({
   insets,
   onClose,
   onDelete,
+  onHosted,
 }: {
   entry: GardenEntry;
   isDark: boolean;
@@ -248,6 +261,7 @@ function GardenDetail({
   insets: {top: number; bottom: number};
   onClose: () => void;
   onDelete: () => void;
+  onHosted: () => void;
 }) {
   const guide = entry.careGuide;
   const garden = entry.garden;
@@ -293,6 +307,17 @@ function GardenDetail({
             )}
           </View>
         </DesignCard>
+
+        {/* 托管入口：进入计划编辑与草案预览 */}
+        <View style={{marginTop: SPACING.lg}}>
+          <ActionButton
+            title="开启托管"
+            variant="primary"
+            icon="calendar-heart"
+            fullWidth
+            onPress={onHosted}
+          />
+        </View>
 
         {guide && (
           <>
